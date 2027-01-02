@@ -87,6 +87,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+    - ${AIRFLOW_PROJ_DIR:-.}/src:/opt/airflow/src
+    - ${AIRFLOW_PROJ_DIR:-.}/data:/opt/airflow/data
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
@@ -342,13 +344,18 @@ services:
         condition: service_completed_successfully
 
   floci:
-    image: floci/floci:latest   # once it works, pin the version you pulled
+    image: floci/floci:latest
+    container_name: floci
     ports:
       - "4566:4566"
     environment:
       FLOCI_HOSTNAME: floci
-      FLOCI_STORAGE_MODE: persistent   # the default is memory
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_RUN_AS_ROOT: "true"
     volumes:
       - ./infra/floci-data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    
 volumes:
   postgres-db-volume:
