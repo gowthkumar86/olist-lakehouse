@@ -1,12 +1,86 @@
 /**
  * Pure aggregation and formatting helpers for the Olist SLA dashboard.
- * All formulas match the Gold mart definitions in `src/build_warehouse.py`.
+ * All formulas match the Gold mart & non-PII dimension definitions in `src/build_warehouse.py`.
  */
+
+const HEAVY_WEIGHT_G = 5000;
+const BULKY_VOLUME_CM3 = 25000;
 
 function toNum(value) {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
+}
+
+export function formatCityName(city) {
+  if (!city) return '';
+  return String(city)
+    .trim()
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Index `dim_sellers` by `seller_id` (city and state only — never zip_code_prefix).
+ */
+export function buildSellerLocationMap(dimSellers = []) {
+  const map = new Map();
+  for (const row of dimSellers) {
+    if (!row || !row.seller_id) continue;
+    map.set(String(row.seller_id), {
+      city: formatCityName(row.city || ''),
+      state: row.state ? String(row.state).trim().toUpperCase() : '',
+    });
+  }
+  return map;
+}
+
+/**
+ * Aggregate non-PII `dim_products` by category to derive SKU catalog breadth
+ * and bulky/heavy SKU share (>= 5 kg or >= 25,000 cm³).
+ */
+export function buildCategoryCatalogMap(dimProducts = []) {
+  const map = new Map();
+  for (const row of dimProducts) {
+    if (!row) continue;
+    const cat = String(row.category || 'unknown');
+    let acc = map.get(cat);
+    if (!acc) {
+      acc = {
+        skuCount: 0,
+        bulkyCount: 0,
+        measuredCount: 0,
+      };
+      map.set(cat, acc);
+    }
+    acc.skuCount += 1;
+
+    const weight = toNum(row.weight_g);
+    const l = toNum(row.length_cm);
+    const h = toNum(row.height_cm);
+    const w = toNum(row.width_cm);
+    const volume = l !== null && h !== null && w !== null ? l * h * w : null;
+
+    if (weight !== null || volume !== null) {
+      acc.measuredCount += 1;
+      if (
+        (weight !== null && weight >= HEAVY_WEIGHT_G) ||
+        (volume !== null && volume >= BULKY_VOLUME_CM3)
+      ) {
+        acc.bulkyCount += 1;
+      }
+    }
+  }
+
+  const summary = new Map();
+  for (const [cat, acc] of map.entries()) {
+    summary.set(cat, {
+      skuCount: acc.skuCount,
+      bulkySharePct:
+        acc.measuredCount > 0 ? (acc.bulkyCount / acc.measuredCount) * 100 : null,
+    });
+  }
+  return summary;
 }
 
 /**
@@ -194,20 +268,33 @@ export function computeMonthlySlaTrend(dailyRows) {
 }
 
 /**
- * Filter sellers with at least `minOrders` (default 20) and sort worst-first
- * by `late_delivery_rate` descending, breaking ties by `total_orders` descending.
+ * Filter sellers with at least `minOrders` (default 20), enrich with non-PII
+ * seller origin (city, state) from `dim_sellers`, and sort worst-first by
+ * `late_delivery_rate` descending.
  */
-export function getWorstSellers(sellerRows, { minOrders = 20, search = '' } = {}) {
+export function getWorstSellers(
+  sellerRows,
+  { minOrders = 20, search = '', sellerState = 'ALL', dimSellers = [] } = {}
+) {
   const threshold = Math.max(20, Number(minOrders) || 20);
   const query = search.trim().toLowerCase();
+  const locMap = buildSellerLocationMap(dimSellers);
 
   return sellerRows
     .map((row) => {
+      const sellerId = String(row.seller_id ?? '');
       const totalOrders = toNum(row.total_orders) ?? 0;
       const lateRate = toNum(row.late_delivery_rate);
       const cancelRate = toNum(row.cancellation_rate);
+      const loc = locMap.get(sellerId) || { city: '', state: '' };
       return {
-        sellerId: String(row.seller_id ?? ''),
+        sellerId,
+        city: loc.city,
+        state: loc.state,
+        originLabel:
+          loc.city && loc.state
+            ? `${loc.city}, ${loc.state}`
+            : loc.state || loc.city || '—',
         totalOrders,
         avgDaysToCarrier: toNum(row.avg_days_to_carrier),
         lateDeliveryRatePct: lateRate !== null ? lateRate * 100 : null,
@@ -216,7 +303,16 @@ export function getWorstSellers(sellerRows, { minOrders = 20, search = '' } = {}
       };
     })
     .filter((s) => s.totalOrders >= threshold)
-    .filter((s) => (!query ? true : s.sellerId.toLowerCase().includes(query)))
+    .filter((s) =>
+      !sellerState || sellerState === 'ALL' ? true : s.state === sellerState
+    )
+    .filter((s) =>
+      !query
+        ? true
+        : s.sellerId.toLowerCase().includes(query) ||
+          s.city.toLowerCase().includes(query) ||
+          s.state.toLowerCase().includes(query)
+    )
     .sort((a, b) => {
       const rateDiff = (b.lateDeliveryRatePct ?? -1) - (a.lateDeliveryRatePct ?? -1);
       if (rateDiff !== 0) return rateDiff;
@@ -225,23 +321,95 @@ export function getWorstSellers(sellerRows, { minOrders = 20, search = '' } = {}
 }
 
 /**
- * Prepare and sort `mart_category_delay_drivers` rows.
+ * Aggregate qualifying seller performance (>= minOrders) by seller origin state
+ * using `dim_sellers`. Weighted by `total_orders`.
+ */
+export function computeSellerOriginStates(
+  sellerRows,
+  dimSellers = [],
+  { minOrders = 20 } = {}
+) {
+  const enriched = getWorstSellers(sellerRows, { minOrders, dimSellers });
+  const byState = new Map();
+
+  for (const s of enriched) {
+    if (!s.state) continue;
+    let acc = byState.get(s.state);
+    if (!acc) {
+      acc = {
+        state: s.state,
+        sellerCount: 0,
+        totalOrders: 0,
+        weightedLateSum: 0,
+        weightedLateWeight: 0,
+        weightedCarrierSum: 0,
+        weightedCarrierWeight: 0,
+      };
+      byState.set(s.state, acc);
+    }
+    acc.sellerCount += 1;
+    acc.totalOrders += s.totalOrders;
+    if (s.lateDeliveryRatePct !== null) {
+      acc.weightedLateSum += s.lateDeliveryRatePct * s.totalOrders;
+      acc.weightedLateWeight += s.totalOrders;
+    }
+    if (s.avgDaysToCarrier !== null) {
+      acc.weightedCarrierSum += s.avgDaysToCarrier * s.totalOrders;
+      acc.weightedCarrierWeight += s.totalOrders;
+    }
+  }
+
+  return Array.from(byState.values())
+    .map((acc) => ({
+      state: acc.state,
+      sellerCount: acc.sellerCount,
+      totalOrders: acc.totalOrders,
+      weightedLateRatePct:
+        acc.weightedLateWeight > 0 ? acc.weightedLateSum / acc.weightedLateWeight : null,
+      avgDaysToCarrier:
+        acc.weightedCarrierWeight > 0
+          ? acc.weightedCarrierSum / acc.weightedCarrierWeight
+          : null,
+    }))
+    .sort(
+      (a, b) =>
+        (b.weightedLateRatePct ?? -1) - (a.weightedLateRatePct ?? -1) ||
+        b.totalOrders - a.totalOrders
+    );
+}
+
+/**
+ * Prepare and sort `mart_category_delay_drivers` rows, enriched with SKU count
+ * and bulky/heavy SKU share from `dim_products`.
  */
 export function getCategoryDelays(
   categoryRows,
-  { sortBy = 'avg_delay_days', sortDir = 'desc', search = '', minOrders = 0 } = {}
+  {
+    sortBy = 'avg_delay_days',
+    sortDir = 'desc',
+    search = '',
+    minOrders = 0,
+    dimProducts = [],
+  } = {}
 ) {
   const query = search.trim().toLowerCase();
   const min = Number(minOrders) || 0;
+  const catalogMap = buildCategoryCatalogMap(dimProducts);
 
   const normalized = categoryRows
     .map((row) => {
       const rawCategory = String(row.category || 'unknown');
       const freightRatio = toNum(row.freight_to_price);
+      const catalog = catalogMap.get(rawCategory);
+      const totalOrders = toNum(row.total_orders) ?? 0;
+      const skuCount = catalog ? catalog.skuCount : null;
       return {
         category: rawCategory,
         displayName: formatCategoryName(rawCategory),
-        totalOrders: toNum(row.total_orders) ?? 0,
+        totalOrders,
+        skuCount,
+        bulkySharePct: catalog ? catalog.bulkySharePct : null,
+        ordersPerSku: skuCount && skuCount > 0 ? totalOrders / skuCount : null,
         freightToPricePct: freightRatio !== null ? freightRatio * 100 : null,
         avgWeightG: toNum(row.avg_weight_g),
         avgVolumeCm3: toNum(row.avg_volume_cm3),
@@ -260,6 +428,8 @@ export function getCategoryDelays(
   const fieldMap = {
     avg_delay_days: 'avgDelayDays',
     total_orders: 'totalOrders',
+    sku_count: 'skuCount',
+    bulky_share: 'bulkySharePct',
     freight_to_price: 'freightToPricePct',
     avg_weight_g: 'avgWeightG',
     avg_volume_cm3: 'avgVolumeCm3',
