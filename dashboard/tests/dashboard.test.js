@@ -7,6 +7,7 @@ import {
 import {
   computeLateOrdersByState,
   computeOverallKpis,
+  computeSellerOriginStates,
   getBatchHistory,
   getCategoryDelays,
   getWorstSellers,
@@ -18,14 +19,16 @@ function makeJwt(payload) {
   return `${header}.${body}.signature`;
 }
 
-function createMockSupabaseClient(tables) {
+function createMockSupabaseClient(tables, { failingTables = new Set() } = {}) {
   const calls = [];
   return {
     calls,
     from(table) {
+      let selected = '';
       let orderSpecs = [];
       const builder = {
-        select() {
+        select(cols) {
+          selected = cols;
           return builder;
         },
         order(column, { ascending = true } = {}) {
@@ -33,7 +36,10 @@ function createMockSupabaseClient(tables) {
           return builder;
         },
         async range(from, to) {
-          calls.push({ table, from, to, orderSpecs: [...orderSpecs] });
+          calls.push({ table, selected, from, to, orderSpecs: [...orderSpecs] });
+          if (failingTables.has(table)) {
+            return { data: null, error: { message: `permission denied for table ${table}` } };
+          }
           const all = [...(tables[table] || [])];
           all.sort((a, b) => {
             for (const { column, ascending } of orderSpecs) {
@@ -50,7 +56,7 @@ function createMockSupabaseClient(tables) {
   };
 }
 
-describe('Supabase read-only security guardrails', () => {
+describe('Supabase read-only & non-PII security guardrails', () => {
   it('accepts anon JWT and publishable keys', () => {
     const anonJwt = makeJwt({ role: 'anon', iss: 'supabase' });
     expect(() => assertPublishableKey(anonJwt)).not.toThrow();
@@ -63,11 +69,22 @@ describe('Supabase read-only security guardrails', () => {
     expect(() => assertPublishableKey('sb_secret_abc123')).toThrow(/secret key/i);
   });
 
-  it('blocks reading private fact_order_sla table', async () => {
-    const mockClient = createMockSupabaseClient({ fact_order_sla: [] });
-    await expect(fetchAllRows(mockClient, 'fact_order_sla')).rejects.toThrow(
-      /not in the read-only allowlist/i
-    );
+  it('blocks reading private fact tables and PII dim_customers table', async () => {
+    const mockClient = createMockSupabaseClient({});
+    for (const privateTable of ['fact_order_sla', 'fact_order_items', 'dim_customers']) {
+      await expect(fetchAllRows(mockClient, privateTable)).rejects.toThrow(
+        /not in the read-only allowlist/i
+      );
+    }
+  });
+
+  it('omits zip_code_prefix when reading dim_sellers', async () => {
+    const client = createMockSupabaseClient({
+      dim_sellers: [{ seller_id: 's1', city: 'sao paulo', state: 'SP' }],
+    });
+    await fetchAllRows(client, 'dim_sellers');
+    expect(client.calls[0].selected).toBe('seller_id,city,state');
+    expect(client.calls[0].selected).not.toContain('zip');
   });
 });
 
@@ -96,52 +113,68 @@ describe('Pagination beyond Supabase row limit', () => {
 
   it('handles exact page-size multiples cleanly (2,000 rows)', async () => {
     const rows = Array.from({ length: 2000 }, (_, i) => ({
-      seller_id: `seller_${String(i).padStart(4, '0')}`,
-      total_orders: 25,
-      avg_days_to_carrier: 2,
-      late_delivery_rate: 0.1,
-      avg_review_score: 4.1,
-      cancellation_rate: 0.01,
+      product_id: `prod_${String(i).padStart(4, '0')}`,
+      category: 'audio',
+      weight_g: 500,
+      length_cm: 20,
+      height_cm: 10,
+      width_cm: 15,
     }));
-    const client = createMockSupabaseClient({ mart_seller_performance: rows });
+    const client = createMockSupabaseClient({ dim_products: rows });
 
-    const result = await fetchAllRows(client, 'mart_seller_performance', { pageSize: 1000 });
+    const result = await fetchAllRows(client, 'dim_products', { pageSize: 1000 });
     expect(result.rows).toHaveLength(2000);
     expect(result.pagesFetched).toBe(3);
   });
 
-  it('loads all four Gold/audit tables in parallel', async () => {
+  it('loads all 4 core tables plus non-PII dimensions in parallel', async () => {
     const client = createMockSupabaseClient({
       mart_daily_sla_summary: [{ purchase_date: '2018-01-01', customer_state: 'SP', total_orders: 10, delivered_orders: 10, on_time_pct: 90, avg_delivery_days: 8, late_order_gmv: 100 }],
       mart_seller_performance: [{ seller_id: 's1', total_orders: 25, avg_days_to_carrier: 2, late_delivery_rate: 0.2, avg_review_score: 4, cancellation_rate: 0 }],
       mart_category_delay_drivers: [{ category: 'audio', total_orders: 50, freight_to_price: 0.15, avg_weight_g: 500, avg_volume_cm3: 2000, avg_delay_days: 1.5 }],
       etl_run_metadata: [{ run_id: '2018-01', batch_month: '2018-01', rows_bronze: 1000, rows_quarantined: 50, rows_gold: 200, dq_pass_rate: 0.95, status: 'success', completed_at: '2026-01-01T00:00:00Z' }],
+      dim_sellers: [{ seller_id: 's1', city: 'sao paulo', state: 'SP' }],
+      dim_products: [{ product_id: 'p1', category: 'audio', weight_g: 500, length_cm: 20, height_cm: 10, width_cm: 15 }],
     });
 
     const loaded = await loadDashboardData(client, { pageSize: 1000 });
-    expect(loaded.meta.totalRows).toBe(4);
-    expect(loaded.meta.totalPages).toBe(4);
+    expect(loaded.meta.totalRows).toBe(6);
+    expect(loaded.meta.totalPages).toBe(6);
+    expect(loaded.meta.warnings).toEqual([]);
+  });
+
+  it('degrades gracefully if dimension grants have not yet been applied', async () => {
+    const client = createMockSupabaseClient(
+      {
+        mart_daily_sla_summary: [{ purchase_date: '2018-01-01', customer_state: 'SP', total_orders: 10, delivered_orders: 10, on_time_pct: 90, avg_delivery_days: 8, late_order_gmv: 100 }],
+        mart_seller_performance: [{ seller_id: 's1', total_orders: 25, avg_days_to_carrier: 2, late_delivery_rate: 0.2, avg_review_score: 4, cancellation_rate: 0 }],
+        mart_category_delay_drivers: [{ category: 'audio', total_orders: 50, freight_to_price: 0.15, avg_weight_g: 500, avg_volume_cm3: 2000, avg_delay_days: 1.5 }],
+        etl_run_metadata: [{ run_id: '2018-01', batch_month: '2018-01', rows_bronze: 1000, rows_quarantined: 50, rows_gold: 200, dq_pass_rate: 0.95, status: 'success', completed_at: '2026-01-01T00:00:00Z' }],
+      },
+      { failingTables: new Set(['dim_sellers', 'dim_products']) }
+    );
+
+    const loaded = await loadDashboardData(client, { pageSize: 1000 });
+    expect(loaded.dailySla).toHaveLength(1);
+    expect(loaded.dimSellers).toEqual([]);
+    expect(loaded.dimProducts).toEqual([]);
+    expect(loaded.meta.warnings).toHaveLength(2);
   });
 });
 
-describe('Dashboard metric calculations', () => {
+describe('Dashboard metric calculations & dimension enrichment', () => {
   it('computes on-time % weighted by delivered_orders (not unweighted mean)', () => {
     const daily = [
-      // 100 delivered @ 90% on-time
       { purchase_date: '2018-01-01', customer_state: 'SP', total_orders: 105, delivered_orders: 100, on_time_pct: 90, avg_delivery_days: 8, late_order_gmv: 1500 },
-      // 10 delivered @ 50% on-time
       { purchase_date: '2018-01-01', customer_state: 'RJ', total_orders: 12, delivered_orders: 10, on_time_pct: 50, avg_delivery_days: 19, late_order_gmv: 900 },
-      // 0 delivered (null on_time_pct) should not affect weighted average
       { purchase_date: '2018-01-02', customer_state: 'AC', total_orders: 3, delivered_orders: 0, on_time_pct: null, avg_delivery_days: null, late_order_gmv: 0 },
     ];
 
     const kpis = computeOverallKpis(daily);
     expect(kpis.totalOrders).toBe(120);
     expect(kpis.deliveredOrders).toBe(110);
-    // Weighted: (100*90 + 10*50) / 110 = 9500 / 110 = 86.3636...
     expect(kpis.onTimePct).toBeCloseTo(9500 / 110, 4);
     expect(kpis.lateOrderGmv).toBe(2400);
-    // Late orders: 10 + 5 = 15
     expect(kpis.lateOrders).toBe(15);
   });
 
@@ -154,34 +187,53 @@ describe('Dashboard metric calculations', () => {
 
     const states = computeLateOrdersByState(daily);
     expect(states[0].state).toBe('SP');
-    expect(states[0].lateOrders).toBe(13); // 5 + 8
+    expect(states[0].lateOrders).toBe(13);
     expect(states[0].lateOrderGmv).toBe(1300);
     expect(states[1].state).toBe('RJ');
     expect(states[1].lateOrders).toBe(10);
     expect(states[1].lateRatePct).toBeCloseTo(20, 4);
   });
 
-  it('filters worst sellers to at least 20 orders and sorts by late_delivery_rate desc', () => {
+  it('enriches worst sellers (>= 20 orders) with dim_sellers origin city/state and filters by state', () => {
     const sellers = [
       { seller_id: 'tiny_worst', total_orders: 19, late_delivery_rate: 0.95, avg_days_to_carrier: 9, avg_review_score: 1.5, cancellation_rate: 0.1 },
-      { seller_id: 'qualifying_bad', total_orders: 20, late_delivery_rate: 0.35, avg_days_to_carrier: 5, avg_review_score: 3.0, cancellation_rate: 0.02 },
-      { seller_id: 'qualifying_ok', total_orders: 150, late_delivery_rate: 0.08, avg_days_to_carrier: 2, avg_review_score: 4.3, cancellation_rate: 0.01 },
+      { seller_id: 's_rj', total_orders: 20, late_delivery_rate: 0.35, avg_days_to_carrier: 5, avg_review_score: 3.0, cancellation_rate: 0.02 },
+      { seller_id: 's_sp', total_orders: 150, late_delivery_rate: 0.08, avg_days_to_carrier: 2, avg_review_score: 4.3, cancellation_rate: 0.01 },
+    ];
+    const dimSellers = [
+      { seller_id: 's_rj', city: 'rio de janeiro', state: 'RJ' },
+      { seller_id: 's_sp', city: 'sao paulo', state: 'SP' },
     ];
 
-    const worst = getWorstSellers(sellers, { minOrders: 20 });
-    expect(worst.map((s) => s.sellerId)).toEqual(['qualifying_bad', 'qualifying_ok']);
-    expect(worst[0].lateDeliveryRatePct).toBeCloseTo(35, 4);
+    const worst = getWorstSellers(sellers, { minOrders: 20, dimSellers });
+    expect(worst.map((s) => s.sellerId)).toEqual(['s_rj', 's_sp']);
+    expect(worst[0].originLabel).toBe('Rio De Janeiro, RJ');
+
+    const onlySp = getWorstSellers(sellers, { minOrders: 20, sellerState: 'SP', dimSellers });
+    expect(onlySp.map((s) => s.sellerId)).toEqual(['s_sp']);
+
+    const originSummary = computeSellerOriginStates(sellers, dimSellers, { minOrders: 20 });
+    expect(originSummary[0].state).toBe('RJ');
+    expect(originSummary[0].weightedLateRatePct).toBeCloseTo(35, 4);
   });
 
-  it('sorts categories by avg_delay_days descending', () => {
+  it('enriches category delays with SKU count and bulky/heavy share from dim_products', () => {
     const categories = [
       { category: 'beleza_saude', total_orders: 500, freight_to_price: 0.12, avg_weight_g: 400, avg_volume_cm3: 3000, avg_delay_days: 0.9 },
       { category: 'moveis_escritorio', total_orders: 200, freight_to_price: 0.25, avg_weight_g: 12000, avg_volume_cm3: 65000, avg_delay_days: 3.2 },
     ];
+    const dimProducts = [
+      { product_id: 'p1', category: 'moveis_escritorio', weight_g: 12000, length_cm: 50, height_cm: 40, width_cm: 30 },
+      { product_id: 'p2', category: 'moveis_escritorio', weight_g: 1200, length_cm: 20, height_cm: 10, width_cm: 15 },
+      { product_id: 'p3', category: 'beleza_saude', weight_g: 400, length_cm: 15, height_cm: 10, width_cm: 10 },
+    ];
 
-    const sorted = getCategoryDelays(categories);
+    const sorted = getCategoryDelays(categories, { dimProducts });
     expect(sorted[0].category).toBe('moveis_escritorio');
-    expect(sorted[0].avgDelayDays).toBe(3.2);
+    expect(sorted[0].skuCount).toBe(2);
+    expect(sorted[0].bulkySharePct).toBeCloseTo(50, 4);
+    expect(sorted[1].skuCount).toBe(1);
+    expect(sorted[1].bulkySharePct).toBeCloseTo(0, 4);
   });
 
   it('normalizes ETL batch pass rate and preserves batch status', () => {

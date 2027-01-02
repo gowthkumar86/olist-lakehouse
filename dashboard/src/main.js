@@ -8,6 +8,7 @@ import {
   computeLateOrdersByState,
   computeMonthlySlaTrend,
   computeOverallKpis,
+  computeSellerOriginStates,
   filterDailyRows,
   formatCurrencyBRL,
   formatInteger,
@@ -34,6 +35,7 @@ const state = {
   endMonth: '',
   stateMetric: 'lateOrders',
   sellerMinOrders: 20,
+  sellerState: 'ALL',
   sellerSearch: '',
   sellerPage: 1,
   categorySort: 'avg_delay_days',
@@ -63,9 +65,11 @@ const els = {
   kpiDqMeta: document.getElementById('kpi-dq-meta'),
   stateCountBadge: document.getElementById('state-count-badge'),
   stateTableBody: document.getElementById('state-table-body'),
+  sellerStateFilter: document.getElementById('seller-state-filter'),
   sellerMinOrders: document.getElementById('seller-min-orders'),
   sellerSearch: document.getElementById('seller-search'),
   sellerCountBadge: document.getElementById('seller-count-badge'),
+  sellerOriginStrip: document.getElementById('seller-origin-strip'),
   sellersTableBody: document.getElementById('sellers-table-body'),
   sellerPageInfo: document.getElementById('seller-page-info'),
   sellerPrevBtn: document.getElementById('seller-prev-btn'),
@@ -112,10 +116,12 @@ function showSetupNotice() {
       Only the public <code>anon</code> (publishable) key is used — never the <code>service_role</code> key or database password.
     </p>
     <p>
-      Make sure <code>supabase_read_access.sql</code> has been executed once in the Supabase SQL Editor so the
+      Make sure <code>supabase_read_access.sql</code> has been executed in the Supabase SQL Editor so the
       <code>anon</code> role has read-only <code>SELECT</code> access to
       <code>mart_daily_sla_summary</code>, <code>mart_seller_performance</code>,
-      <code>mart_category_delay_drivers</code>, and <code>etl_run_metadata</code>.
+      <code>mart_category_delay_drivers</code>, <code>etl_run_metadata</code>,
+      <code>dim_sellers</code> (city/state only), and <code>dim_products</code>.
+      <code>fact_order_sla</code>, <code>fact_order_items</code>, and <code>dim_customers</code> (PII) remain private.
     </p>
     <pre>VITE_SUPABASE_URL=https://your-project-ref.supabase.co
 VITE_SUPABASE_ANON_KEY=your-anon-or-publishable-key</pre>
@@ -141,7 +147,7 @@ function showErrorNotice(message) {
     <p>${escapeHtml(message)}</p>
     <p>
       Confirm that <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> are valid and that
-      <code>supabase_read_access.sql</code> has granted <code>SELECT</code> on the four Gold/audit tables to <code>anon</code>.
+      <code>supabase_read_access.sql</code> has granted <code>SELECT</code> on the Gold/audit tables to <code>anon</code>.
     </p>
     <div class="notice-actions">
       <button id="retry-live-btn" class="btn btn-primary" type="button">Retry</button>
@@ -169,7 +175,20 @@ function showSampleBanner() {
   document.getElementById('back-to-setup-btn')?.addEventListener('click', () => showSetupNotice());
 }
 
-function populateFilters(dailyRows) {
+function showWarningsBanner(warnings = []) {
+  if (!warnings.length) {
+    els.noticePanel.classList.add('hidden');
+    return;
+  }
+  els.noticePanel.className = 'notice-panel notice-panel--sample';
+  els.noticePanel.innerHTML = `
+    <p>
+      <strong>Dimension enrichment partial:</strong> ${escapeHtml(warnings[0])}
+    </p>
+  `;
+}
+
+function populateFilters(dailyRows, dimSellers = []) {
   const states = Array.from(
     new Set(dailyRows.map((r) => r.customer_state).filter(Boolean))
   ).sort();
@@ -195,6 +214,22 @@ function populateFilters(dailyRows) {
   els.stateFilter.value = state.selectedState;
   els.startMonthFilter.value = state.startMonth;
   els.endMonthFilter.value = state.endMonth;
+
+  const sellerStates = Array.from(
+    new Set(
+      dimSellers
+        .map((s) => (s.state ? String(s.state).trim().toUpperCase() : ''))
+        .filter(Boolean)
+    )
+  ).sort();
+
+  els.sellerStateFilter.innerHTML =
+    '<option value="ALL">All origin states</option>' +
+    sellerStates
+      .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
+      .join('');
+  els.sellerStateFilter.value = state.sellerState;
+  els.sellerStateFilter.disabled = sellerStates.length === 0;
 }
 
 function renderKpisAndDailySections() {
@@ -267,9 +302,43 @@ function renderKpisAndDailySections() {
 }
 
 function renderSellersSection() {
+  const dimSellers = state.raw.dimSellers || [];
+  const originStates = computeSellerOriginStates(state.raw.sellers, dimSellers, {
+    minOrders: state.sellerMinOrders,
+  });
+
+  if (originStates.length > 0) {
+    els.sellerOriginStrip.classList.remove('hidden');
+    els.sellerOriginStrip.innerHTML =
+      '<span class="origin-strip-label">Origin states:</span>' +
+      originStates
+        .slice(0, 8)
+        .map((st) => {
+          const active = state.sellerState === st.state ? 'active' : '';
+          return `
+            <button
+              type="button"
+              class="origin-chip ${active}"
+              data-origin-state="${escapeHtml(st.state)}"
+              title="${st.sellerCount} sellers · ${formatInteger(st.totalOrders)} orders"
+            >
+              <strong>${escapeHtml(st.state)}</strong>
+              <span class="origin-chip-rate">${formatPercent(st.weightedLateRatePct, 1)}</span>
+              <span>(${st.sellerCount})</span>
+            </button>
+          `;
+        })
+        .join('');
+  } else {
+    els.sellerOriginStrip.classList.add('hidden');
+    els.sellerOriginStrip.innerHTML = '';
+  }
+
   const sellers = getWorstSellers(state.raw.sellers, {
     minOrders: state.sellerMinOrders,
+    sellerState: state.sellerState,
     search: state.sellerSearch,
+    dimSellers,
   });
 
   els.sellerCountBadge.textContent = `${formatInteger(sellers.length)} sellers`;
@@ -282,7 +351,7 @@ function renderSellersSection() {
 
   if (slice.length === 0) {
     els.sellersTableBody.innerHTML =
-      '<tr><td colspan="7" class="empty-cell">No sellers match the current criteria.</td></tr>';
+      '<tr><td colspan="8" class="empty-cell">No sellers match the current criteria.</td></tr>';
   } else {
     els.sellersTableBody.innerHTML = slice
       .map((s, idx) => {
@@ -303,6 +372,7 @@ function renderSellersSection() {
                 title="Click to copy full seller_id: ${escapeHtml(s.sellerId)}"
               >${escapeHtml(shortId)}</button>
             </td>
+            <td>${escapeHtml(s.originLabel)}</td>
             <td class="num">${formatInteger(s.totalOrders)}</td>
             <td>
               <div class="rate-cell">
@@ -336,6 +406,7 @@ function renderCategoriesSection() {
     sortBy: state.categorySort,
     sortDir: 'desc',
     search: state.categorySearch,
+    dimProducts: state.raw.dimProducts || [],
   });
 
   els.categoryCountBadge.textContent = `${formatInteger(categories.length)} categories`;
@@ -343,7 +414,7 @@ function renderCategoriesSection() {
 
   if (categories.length === 0) {
     els.categoryTableBody.innerHTML =
-      '<tr><td colspan="6" class="empty-cell">No categories match your search.</td></tr>';
+      '<tr><td colspan="8" class="empty-cell">No categories match your search.</td></tr>';
   } else {
     els.categoryTableBody.innerHTML = categories
       .map(
@@ -352,6 +423,8 @@ function renderCategoriesSection() {
             <td title="${escapeHtml(c.category)}">${escapeHtml(c.displayName)}</td>
             <td class="num"><strong>${c.avgDelayDays !== null ? formatNumber(c.avgDelayDays, 2) : '—'}</strong></td>
             <td class="num">${formatInteger(c.totalOrders)}</td>
+            <td class="num">${formatInteger(c.skuCount)}</td>
+            <td class="num">${formatPercent(c.bulkySharePct, 1)}</td>
             <td class="num">${formatPercent(c.freightToPricePct)}</td>
             <td class="num">${formatInteger(c.avgWeightG)}</td>
             <td class="num">${formatInteger(c.avgVolumeCm3)}</td>
@@ -414,13 +487,14 @@ function loadSampleData() {
   state.selectedState = 'ALL';
   state.startMonth = '';
   state.endMonth = '';
+  state.sellerState = 'ALL';
   state.sellerPage = 1;
 
   els.loadingPanel.classList.add('hidden');
   els.dashboardRoot.classList.remove('hidden');
   showSampleBanner();
   setStatus('sample', 'Sample preview');
-  populateFilters(state.raw.dailySla);
+  populateFilters(state.raw.dailySla, state.raw.dimSellers);
   renderAll();
 }
 
@@ -449,12 +523,14 @@ async function initDataLoad() {
       },
     });
     state.raw = data;
+    state.sellerState = 'ALL';
     state.sellerPage = 1;
 
     els.loadingPanel.classList.add('hidden');
     els.dashboardRoot.classList.remove('hidden');
+    showWarningsBanner(data.meta.warnings);
     setStatus('live', 'Supabase · anon');
-    populateFilters(data.dailySla);
+    populateFilters(data.dailySla, data.dimSellers);
     renderAll();
   } catch (err) {
     showErrorNotice(err instanceof Error ? err.message : String(err));
@@ -511,6 +587,22 @@ function bindEvents() {
     state.selectedState = state.selectedState === clicked ? 'ALL' : clicked;
     els.stateFilter.value = state.selectedState;
     renderKpisAndDailySections();
+  });
+
+  els.sellerStateFilter.addEventListener('change', (e) => {
+    state.sellerState = e.target.value;
+    state.sellerPage = 1;
+    renderSellersSection();
+  });
+
+  els.sellerOriginStrip.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-origin-state]');
+    if (!btn) return;
+    const clicked = btn.dataset.originState;
+    state.sellerState = state.sellerState === clicked ? 'ALL' : clicked;
+    els.sellerStateFilter.value = state.sellerState;
+    state.sellerPage = 1;
+    renderSellersSection();
   });
 
   els.sellerMinOrders.addEventListener('change', (e) => {

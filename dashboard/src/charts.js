@@ -233,10 +233,17 @@ export function renderCategoryDelayChart(categoryRows) {
             },
             label(ctx) {
               const row = top[ctx.dataIndex];
-              return [
+              const lines = [
                 ` Avg Delay: ${ctx.parsed.x.toFixed(2)} days`,
                 ` Orders: ${formatInteger(row.totalOrders)}`,
               ];
+              if (row.skuCount !== null) {
+                lines.push(` Catalog SKUs: ${formatInteger(row.skuCount)}`);
+              }
+              if (row.bulkySharePct !== null) {
+                lines.push(` Bulky / Heavy SKUs: ${formatPercent(row.bulkySharePct, 1)}`);
+              }
+              return lines;
             },
           },
         },

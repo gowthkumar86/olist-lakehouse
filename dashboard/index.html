@@ -205,10 +205,17 @@
                 <h2>Worst Sellers (≥ 20 Orders)</h2>
                 <p class="panel-desc">
                   Ranked by <code>late_delivery_rate</code> from
-                  <code>mart_seller_performance</code>
+                  <code>mart_seller_performance</code>, enriched with origin city/state from
+                  <code>dim_sellers</code>
                 </p>
               </div>
               <div class="panel-controls">
+                <label class="inline-control">
+                  <span>Seller state</span>
+                  <select id="seller-state-filter">
+                    <option value="ALL">All origin states</option>
+                  </select>
+                </label>
                 <label class="inline-control">
                   <span>Min orders</span>
                   <select id="seller-min-orders">
@@ -222,18 +229,24 @@
                   id="seller-search"
                   type="search"
                   class="search-input"
-                  placeholder="Filter seller ID…"
-                  aria-label="Filter seller ID"
+                  placeholder="Filter ID, city, state…"
+                  aria-label="Filter seller ID, city, or state"
                 />
                 <span id="seller-count-badge" class="count-tag">0 sellers</span>
               </div>
             </div>
+            <div
+              id="seller-origin-strip"
+              class="origin-strip hidden"
+              aria-label="Seller performance by origin state"
+            ></div>
             <div class="table-wrap">
               <table id="sellers-table">
                 <thead>
                   <tr>
                     <th class="num">#</th>
                     <th>Seller ID</th>
+                    <th>Origin (City, State)</th>
                     <th class="num">Total Orders</th>
                     <th>Late Delivery Rate</th>
                     <th class="num">Avg Days to Carrier</th>
@@ -263,8 +276,8 @@
               <div>
                 <h2>Delay by Category</h2>
                 <p class="panel-desc">
-                  Average SLA delay days and physical/freight drivers from
-                  <code>mart_category_delay_drivers</code>
+                  Average SLA delay days from <code>mart_category_delay_drivers</code> with
+                  catalog SKU &amp; bulky-item share from <code>dim_products</code>
                 </p>
               </div>
               <div class="panel-controls">
@@ -272,6 +285,8 @@
                   <span>Sort by</span>
                   <select id="category-sort">
                     <option value="avg_delay_days" selected>Avg delay days</option>
+                    <option value="bulky_share">Bulky / heavy %</option>
+                    <option value="sku_count">Catalog SKUs</option>
                     <option value="total_orders">Total orders</option>
                     <option value="freight_to_price">Freight / price</option>
                     <option value="avg_weight_g">Avg weight</option>
@@ -299,6 +314,8 @@
                       <th>Category</th>
                       <th class="num">Avg Delay (d)</th>
                       <th class="num">Orders</th>
+                      <th class="num">SKUs</th>
+                      <th class="num">Bulky %</th>
                       <th class="num">Freight / Price</th>
                       <th class="num">Avg Weight (g)</th>
                       <th class="num">Avg Volume (cm³)</th>
@@ -349,7 +366,8 @@
         <div class="container footer-inner">
           <span>
             Olist SLA Lakehouse · Read-only Supabase client (<code>anon</code> key only;
-            <code>fact_order_sla</code> remains private)
+            <code>fact_order_sla</code>, <code>fact_order_items</code> &amp;
+            <code>dim_customers</code> PII remain private)
           </span>
           <span id="footer-telemetry"></span>
         </div>

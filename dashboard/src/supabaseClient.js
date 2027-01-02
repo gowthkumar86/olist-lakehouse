@@ -1,14 +1,17 @@
 import { createClient } from '@supabase/supabase-js';
 
 /**
- * Only the 4 read-only Gold / audit tables granted to the `anon` role
- * in `supabase_read_access.sql`. `fact_order_sla` stays private.
+ * Only the 4 Gold/audit marts plus 2 non-PII dimensions granted to the `anon`
+ * role in `supabase_read_access.sql`.
+ * `fact_order_sla`, `fact_order_items`, and `dim_customers` (PII) stay private.
  */
 export const ALLOWED_TABLES = Object.freeze([
   'mart_daily_sla_summary',
   'mart_seller_performance',
   'mart_category_delay_drivers',
   'etl_run_metadata',
+  'dim_sellers',
+  'dim_products',
 ]);
 
 export const DEFAULT_PAGE_SIZE = 1000;
@@ -16,6 +19,7 @@ export const DEFAULT_PAGE_SIZE = 1000;
 /**
  * Deterministic primary-key ordering per table so `.range(from, to)` pagination
  * never skips or duplicates rows across page boundaries.
+ * Note: `dim_sellers` intentionally omits `zip_code_prefix`.
  */
 const TABLE_SPECS = {
   mart_daily_sla_summary: {
@@ -43,6 +47,14 @@ const TABLE_SPECS = {
       { column: 'batch_month', ascending: true },
       { column: 'run_id', ascending: true },
     ],
+  },
+  dim_sellers: {
+    select: 'seller_id,city,state',
+    orderBy: [{ column: 'seller_id', ascending: true }],
+  },
+  dim_products: {
+    select: 'product_id,category,weight_g,length_cm,height_cm,width_cm',
+    orderBy: [{ column: 'product_id', ascending: true }],
   },
 };
 
@@ -172,8 +184,22 @@ export async function fetchAllRows(
   return { rows, pagesFetched };
 }
 
+async function fetchOptionalDimension(client, table, options) {
+  try {
+    const res = await fetchAllRows(client, table, options);
+    return { ...res, warning: null };
+  } catch (err) {
+    return {
+      rows: [],
+      pagesFetched: 0,
+      warning: `${table} unavailable (${err instanceof Error ? err.message : String(err)}). Re-run supabase_read_access.sql to enable dimension enrichment.`,
+    };
+  }
+}
+
 /**
- * Fetch all four Gold / audit tables in parallel, paging through every table
+ * Fetch the four core Gold/audit tables plus the two non-PII dimension tables
+ * (`dim_sellers` and `dim_products`) in parallel, paging through every table
  * until exhausted.
  */
 export async function loadDashboardData(
@@ -181,29 +207,40 @@ export async function loadDashboardData(
   { pageSize = DEFAULT_PAGE_SIZE, onProgress } = {}
 ) {
   const startedAt = Date.now();
-  const [dailySla, sellers, categories, etlRuns] = await Promise.all([
-    fetchAllRows(client, 'mart_daily_sla_summary', { pageSize, onPage: onProgress }),
-    fetchAllRows(client, 'mart_seller_performance', { pageSize, onPage: onProgress }),
-    fetchAllRows(client, 'mart_category_delay_drivers', { pageSize, onPage: onProgress }),
-    fetchAllRows(client, 'etl_run_metadata', { pageSize, onPage: onProgress }),
-  ]);
+  const [dailySla, sellers, categories, etlRuns, dimSellers, dimProducts] =
+    await Promise.all([
+      fetchAllRows(client, 'mart_daily_sla_summary', { pageSize, onPage: onProgress }),
+      fetchAllRows(client, 'mart_seller_performance', { pageSize, onPage: onProgress }),
+      fetchAllRows(client, 'mart_category_delay_drivers', { pageSize, onPage: onProgress }),
+      fetchAllRows(client, 'etl_run_metadata', { pageSize, onPage: onProgress }),
+      fetchOptionalDimension(client, 'dim_sellers', { pageSize, onPage: onProgress }),
+      fetchOptionalDimension(client, 'dim_products', { pageSize, onPage: onProgress }),
+    ]);
+
+  const warnings = [dimSellers.warning, dimProducts.warning].filter(Boolean);
 
   const totalRows =
     dailySla.rows.length +
     sellers.rows.length +
     categories.rows.length +
-    etlRuns.rows.length;
+    etlRuns.rows.length +
+    dimSellers.rows.length +
+    dimProducts.rows.length;
   const totalPages =
     dailySla.pagesFetched +
     sellers.pagesFetched +
     categories.pagesFetched +
-    etlRuns.pagesFetched;
+    etlRuns.pagesFetched +
+    dimSellers.pagesFetched +
+    dimProducts.pagesFetched;
 
   return {
     dailySla: dailySla.rows,
     sellers: sellers.rows,
     categories: categories.rows,
     etlRuns: etlRuns.rows,
+    dimSellers: dimSellers.rows,
+    dimProducts: dimProducts.rows,
     meta: {
       source: 'supabase',
       fetchedAt: new Date().toISOString(),
@@ -211,17 +248,22 @@ export async function loadDashboardData(
       totalRows,
       totalPages,
       pageSize,
+      warnings,
       tableCounts: {
         mart_daily_sla_summary: dailySla.rows.length,
         mart_seller_performance: sellers.rows.length,
         mart_category_delay_drivers: categories.rows.length,
         etl_run_metadata: etlRuns.rows.length,
+        dim_sellers: dimSellers.rows.length,
+        dim_products: dimProducts.rows.length,
       },
       tablePages: {
         mart_daily_sla_summary: dailySla.pagesFetched,
         mart_seller_performance: sellers.pagesFetched,
         mart_category_delay_drivers: categories.pagesFetched,
         etl_run_metadata: etlRuns.pagesFetched,
+        dim_sellers: dimSellers.pagesFetched,
+        dim_products: dimProducts.pagesFetched,
       },
     },
   };

@@ -1,5 +1,6 @@
 /**
- * Local sample dataset matching the exact schema of the 4 Supabase Gold/audit tables.
+ * Local sample dataset matching the exact schema of the 4 Gold/audit tables
+ * plus the 2 non-PII dimensions (`dim_sellers` city/state and `dim_products`).
  * Used ONLY when the user explicitly clicks "Preview with sample data" while
  * Supabase environment variables are not configured.
  */
@@ -80,6 +81,22 @@ export function buildSampleDashboardData() {
     { seller_id: '9f505651f3eda6aab9c2974347a8e0e2', total_orders: 14, avg_days_to_carrier: 7.9, late_delivery_rate: 0.5, avg_review_score: 2.4, cancellation_rate: 0.0714 },
   ];
 
+  // Non-PII seller origin dimension (city & state only; zip_code_prefix omitted)
+  const dimSellers = [
+    { seller_id: '54965bbe3e4f07ae045b90b0b8541f52', city: 'rio de janeiro', state: 'RJ' },
+    { seller_id: '2a1348e9addc1af5aaa619b1a3679d6b', city: 'belo horizonte', state: 'MG' },
+    { seller_id: '8e6d7754bc7e0f22c96d255ebda59eba', city: 'sao jose dos campos', state: 'SP' },
+    { seller_id: '1ca7077d890b907f89be8c954a02686a', city: 'curitiba', state: 'PR' },
+    { seller_id: 'a49928bcdf77c55c6d6e05e09a9b4ca5', city: 'sao paulo', state: 'SP' },
+    { seller_id: '7c67e1448b00f6e969d365cea6b010ab', city: 'itaquaquecetuba', state: 'SP' },
+    { seller_id: '6560211a19b47992c3666cc44a7e94c0', city: 'sao paulo', state: 'SP' },
+    { seller_id: '4a3ca9315b744ce9f8e9374361493884', city: 'ibitinga', state: 'SP' },
+    { seller_id: 'cc419e0650a3c5ba77189a1882b7556a', city: 'santo andre', state: 'SP' },
+    { seller_id: 'ea8482cd71df3c1969d7b9473ff13abc', city: 'maringa', state: 'PR' },
+    { seller_id: '1f50f920176fa81dab994f9023523100', city: 'sao jose do rio preto', state: 'SP' },
+    { seller_id: '9f505651f3eda6aab9c2974347a8e0e2', city: 'salvador', state: 'BA' },
+  ];
+
   const categories = [
     { category: 'moveis_escritorio', total_orders: 1273, freight_to_price: 0.2412, avg_weight_g: 12480.5, avg_volume_cm3: 68420.0, avg_delay_days: 3.18 },
     { category: 'moveis_colchao_e_estofado', total_orders: 38, freight_to_price: 0.2984, avg_weight_g: 14120.0, avg_volume_cm3: 94210.0, avg_delay_days: 2.86 },
@@ -94,6 +111,38 @@ export function buildSampleDashboardData() {
     { category: 'beleza_saude', total_orders: 8836, freight_to_price: 0.1486, avg_weight_g: 890.5, avg_volume_cm3: 7180.0, avg_delay_days: 0.96 },
     { category: 'relogios_presentes', total_orders: 5624, freight_to_price: 0.0894, avg_weight_g: 420.0, avg_volume_cm3: 3180.0, avg_delay_days: 0.89 },
   ];
+
+  // Non-PII product dimension sample rows matching each category's physical profile
+  const dimProducts = [];
+  const productProfiles = {
+    moveis_escritorio: { skus: 24, bulkyRatio: 0.88, weight: 12400, dims: [55, 42, 30] },
+    moveis_colchao_e_estofado: { skus: 8, bulkyRatio: 1.0, weight: 14100, dims: [70, 45, 30] },
+    audio: { skus: 14, bulkyRatio: 0.14, weight: 1250, dims: [24, 18, 20] },
+    casa_conforto: { skus: 16, bulkyRatio: 0.5, weight: 3100, dims: [42, 26, 26] },
+    fashion_roupa_masculina: { skus: 12, bulkyRatio: 0.0, weight: 480, dims: [22, 10, 18] },
+    eletronicos: { skus: 32, bulkyRatio: 0.09, weight: 980, dims: [22, 15, 19] },
+    cama_mesa_banho: { skus: 56, bulkyRatio: 0.36, weight: 2450, dims: [38, 22, 26] },
+    moveis_decoracao: { skus: 48, bulkyRatio: 0.58, weight: 3820, dims: [44, 28, 27] },
+    informatica_acessorios: { skus: 42, bulkyRatio: 0.12, weight: 1120, dims: [25, 16, 24] },
+    esporte_lazer: { skus: 44, bulkyRatio: 0.25, weight: 2040, dims: [34, 22, 23] },
+    beleza_saude: { skus: 50, bulkyRatio: 0.06, weight: 890, dims: [22, 15, 22] },
+    relogios_presentes: { skus: 36, bulkyRatio: 0.0, weight: 420, dims: [18, 11, 16] },
+  };
+  let pid = 1;
+  for (const [category, profile] of Object.entries(productProfiles)) {
+    const bulkyTarget = Math.round(profile.skus * profile.bulkyRatio);
+    for (let i = 0; i < profile.skus; i += 1) {
+      const isBulky = i < bulkyTarget;
+      dimProducts.push({
+        product_id: `prod_${String(pid++).padStart(4, '0')}`,
+        category,
+        weight_g: isBulky ? Math.max(5400, profile.weight) : Math.min(1800, profile.weight),
+        length_cm: isBulky ? Math.max(40, profile.dims[0]) : Math.min(24, profile.dims[0]),
+        height_cm: isBulky ? Math.max(28, profile.dims[1]) : Math.min(16, profile.dims[1]),
+        width_cm: isBulky ? Math.max(25, profile.dims[2]) : Math.min(18, profile.dims[2]),
+      });
+    }
+  }
 
   const etlRuns = months.map((batch_month, idx) => {
     const rows_bronze = 18200 + idx * 1450 + (batch_month === '2017-11' ? 6800 : 0);
@@ -117,24 +166,37 @@ export function buildSampleDashboardData() {
     sellers,
     categories,
     etlRuns,
+    dimSellers,
+    dimProducts,
     meta: {
       source: 'sample',
       fetchedAt: new Date().toISOString(),
-      elapsedMs: 12,
-      totalRows: dailySla.length + sellers.length + categories.length + etlRuns.length,
-      totalPages: 4,
+      elapsedMs: 14,
+      warnings: [],
+      totalRows:
+        dailySla.length +
+        sellers.length +
+        categories.length +
+        etlRuns.length +
+        dimSellers.length +
+        dimProducts.length,
+      totalPages: 6,
       pageSize: 1000,
       tableCounts: {
         mart_daily_sla_summary: dailySla.length,
         mart_seller_performance: sellers.length,
         mart_category_delay_drivers: categories.length,
         etl_run_metadata: etlRuns.length,
+        dim_sellers: dimSellers.length,
+        dim_products: dimProducts.length,
       },
       tablePages: {
         mart_daily_sla_summary: 3,
         mart_seller_performance: 1,
         mart_category_delay_drivers: 1,
         etl_run_metadata: 1,
+        dim_sellers: 1,
+        dim_products: 1,
       },
     },
   };

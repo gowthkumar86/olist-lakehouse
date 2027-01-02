@@ -705,6 +705,59 @@ td.num {
   color: var(--amber);
 }
 
+.origin-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.origin-strip-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  margin-right: 4px;
+}
+
+.origin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.origin-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.origin-chip.active {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.origin-chip-rate {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--vermilion);
+}
+
+.origin-chip.active .origin-chip-rate {
+  color: var(--teal);
+}
+
 .table-footer {
   display: flex;
   align-items: center;
