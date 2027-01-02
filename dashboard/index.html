@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Olist SLA Operations — Read-Only Lakehouse Dashboard</title>
+    <meta
+      name="description"
+      content="Read-only Supabase dashboard tracking Olist delivery SLA performance, late order GMV, state delays, worst sellers, category delay drivers, and monthly ETL data quality."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f6256'/%3E%3Cpath d='M8 21l5-6 4 3 7-9' fill='none' stroke='%23ffffff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="container topbar-inner">
+          <div class="brand">
+            <h1>Olist SLA Operations</h1>
+            <p class="subtitle">
+              Read-only Gold marts via Supabase <code>anon</code> key
+            </p>
+          </div>
+          <div class="topbar-meta">
+            <div id="connection-status" class="status-chip" aria-live="polite">
+              <span class="status-dot"></span>
+              <span id="connection-label">Initializing…</span>
+            </div>
+            <button id="refresh-btn" class="btn btn-secondary" type="button">
+              Refresh
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="container main-content">
+        <!-- Setup / Error banner (shown when env vars missing or request fails) -->
+        <section id="notice-panel" class="notice-panel hidden" aria-live="polite"></section>
+
+        <!-- Loading progress state -->
+        <section id="loading-panel" class="loading-panel hidden" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <div>
+            <p class="loading-title">Paging through Supabase Gold marts…</p>
+            <p id="loading-detail" class="loading-detail">
+              Fetching mart_daily_sla_summary, mart_seller_performance,
+              mart_category_delay_drivers, and etl_run_metadata
+            </p>
+          </div>
+        </section>
+
+        <!-- Main dashboard content -->
+        <div id="dashboard-root" class="dashboard-root hidden">
+          <!-- Filter bar -->
+          <section class="filter-bar" aria-label="Dashboard filters">
+            <div class="filter-group">
+              <label for="state-filter">Customer State</label>
+              <select id="state-filter">
+                <option value="ALL">All states</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label for="start-month-filter">From Month</label>
+              <select id="start-month-filter">
+                <option value="">Earliest</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label for="end-month-filter">To Month</label>
+              <select id="end-month-filter">
+                <option value="">Latest</option>
+              </select>
+            </div>
+            <div class="filter-actions">
+              <button id="reset-filters-btn" class="btn btn-ghost" type="button">
+                Reset filters
+              </button>
+              <span id="pagination-summary" class="pagination-summary"></span>
+            </div>
+          </section>
+
+          <!-- Headline KPI strip -->
+          <section class="kpi-grid" aria-label="Key SLA metrics">
+            <article class="kpi-card">
+              <span class="kpi-label">Total Orders</span>
+              <strong id="kpi-total-orders" class="kpi-value">—</strong>
+              <span id="kpi-delivered-orders" class="kpi-sub">—</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">On-Time SLA %</span>
+              <strong id="kpi-on-time-pct" class="kpi-value kpi-value--teal">—</strong>
+              <span id="kpi-avg-delivery" class="kpi-sub">Weighted by delivered_orders</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Late Order Value</span>
+              <strong id="kpi-late-gmv" class="kpi-value kpi-value--vermilion">—</strong>
+              <span id="kpi-late-count" class="kpi-sub">—</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Latest Batch DQ Pass</span>
+              <strong id="kpi-dq-pass" class="kpi-value">—</strong>
+              <span id="kpi-dq-meta" class="kpi-sub">—</span>
+            </article>
+          </section>
+
+          <!-- Row 1: Monthly SLA trend + Late orders by state -->
+          <section class="two-col-grid">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Monthly SLA Trend</h2>
+                  <p class="panel-desc">
+                    Weighted on-time % against total order volume
+                  </p>
+                </div>
+              </div>
+              <div class="chart-wrap chart-wrap--md">
+                <canvas id="monthly-trend-chart"></canvas>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Late Orders by State</h2>
+                  <p class="panel-desc">
+                    Click any state row below to filter headline KPIs
+                  </p>
+                </div>
+                <div class="segmented" role="group" aria-label="State chart metric">
+                  <button
+                    id="state-metric-count"
+                    type="button"
+                    class="seg-btn active"
+                    data-metric="lateOrders"
+                  >
+                    Late Orders
+                  </button>
+                  <button
+                    id="state-metric-rate"
+                    type="button"
+                    class="seg-btn"
+                    data-metric="lateRatePct"
+                  >
+                    Late %
+                  </button>
+                  <button
+                    id="state-metric-gmv"
+                    type="button"
+                    class="seg-btn"
+                    data-metric="lateOrderGmv"
+                  >
+                    Late GMV
+                  </button>
+                </div>
+              </div>
+              <div class="chart-wrap chart-wrap--md">
+                <canvas id="state-late-chart"></canvas>
+              </div>
+            </article>
+          </section>
+
+          <!-- State breakdown table -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>State SLA Breakdown</h2>
+                <p class="panel-desc">
+                  Aggregated from <code>mart_daily_sla_summary</code> across all paged rows
+                </p>
+              </div>
+              <span id="state-count-badge" class="count-tag">0 states</span>
+            </div>
+            <div class="table-wrap table-wrap--compact">
+              <table id="state-table">
+                <thead>
+                  <tr>
+                    <th>State</th>
+                    <th class="num">Total Orders</th>
+                    <th class="num">Delivered</th>
+                    <th class="num">Late Orders</th>
+                    <th class="num">Late Rate</th>
+                    <th class="num">On-Time %</th>
+                    <th class="num">Late Order Value</th>
+                  </tr>
+                </thead>
+                <tbody id="state-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Row 2: Worst sellers (>= 20 orders) -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Worst Sellers (≥ 20 Orders)</h2>
+                <p class="panel-desc">
+                  Ranked by <code>late_delivery_rate</code> from
+                  <code>mart_seller_performance</code>
+                </p>
+              </div>
+              <div class="panel-controls">
+                <label class="inline-control">
+                  <span>Min orders</span>
+                  <select id="seller-min-orders">
+                    <option value="20" selected>20+</option>
+                    <option value="50">50+</option>
+                    <option value="100">100+</option>
+                    <option value="200">200+</option>
+                  </select>
+                </label>
+                <input
+                  id="seller-search"
+                  type="search"
+                  class="search-input"
+                  placeholder="Filter seller ID…"
+                  aria-label="Filter seller ID"
+                />
+                <span id="seller-count-badge" class="count-tag">0 sellers</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table id="sellers-table">
+                <thead>
+                  <tr>
+                    <th class="num">#</th>
+                    <th>Seller ID</th>
+                    <th class="num">Total Orders</th>
+                    <th>Late Delivery Rate</th>
+                    <th class="num">Avg Days to Carrier</th>
+                    <th class="num">Avg Review</th>
+                    <th class="num">Cancellation Rate</th>
+                  </tr>
+                </thead>
+                <tbody id="sellers-table-body"></tbody>
+              </table>
+            </div>
+            <div class="table-footer">
+              <span id="seller-page-info" class="table-page-info"></span>
+              <div class="pager">
+                <button id="seller-prev-btn" class="btn btn-secondary btn-sm" type="button">
+                  Previous
+                </button>
+                <button id="seller-next-btn" class="btn btn-secondary btn-sm" type="button">
+                  Next
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Row 3: Delay by category -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Delay by Category</h2>
+                <p class="panel-desc">
+                  Average SLA delay days and physical/freight drivers from
+                  <code>mart_category_delay_drivers</code>
+                </p>
+              </div>
+              <div class="panel-controls">
+                <label class="inline-control">
+                  <span>Sort by</span>
+                  <select id="category-sort">
+                    <option value="avg_delay_days" selected>Avg delay days</option>
+                    <option value="total_orders">Total orders</option>
+                    <option value="freight_to_price">Freight / price</option>
+                    <option value="avg_weight_g">Avg weight</option>
+                    <option value="avg_volume_cm3">Avg volume</option>
+                  </select>
+                </label>
+                <input
+                  id="category-search"
+                  type="search"
+                  class="search-input"
+                  placeholder="Search category…"
+                  aria-label="Search category"
+                />
+                <span id="category-count-badge" class="count-tag">0 categories</span>
+              </div>
+            </div>
+            <div class="category-split">
+              <div class="chart-wrap chart-wrap--lg">
+                <canvas id="category-delay-chart"></canvas>
+              </div>
+              <div class="table-wrap table-wrap--tall">
+                <table id="category-table">
+                  <thead>
+                    <tr>
+                      <th>Category</th>
+                      <th class="num">Avg Delay (d)</th>
+                      <th class="num">Orders</th>
+                      <th class="num">Freight / Price</th>
+                      <th class="num">Avg Weight (g)</th>
+                      <th class="num">Avg Volume (cm³)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="category-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Row 4: Batch month pass rate and status -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>ETL Batch Health &amp; DQ Pass Rate</h2>
+                <p class="panel-desc">
+                  Monthly pipeline runs, quarantine counts, and status from
+                  <code>etl_run_metadata</code>
+                </p>
+              </div>
+              <span id="batch-count-badge" class="count-tag">0 batches</span>
+            </div>
+            <div class="chart-wrap chart-wrap--sm">
+              <canvas id="etl-pass-chart"></canvas>
+            </div>
+            <div class="table-wrap">
+              <table id="etl-table">
+                <thead>
+                  <tr>
+                    <th>Batch Month</th>
+                    <th>Status</th>
+                    <th class="num">DQ Pass Rate</th>
+                    <th class="num">Bronze Rows</th>
+                    <th class="num">Quarantined</th>
+                    <th class="num">Gold Fact Rows</th>
+                    <th>Completed At</th>
+                  </tr>
+                </thead>
+                <tbody id="etl-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <div class="container footer-inner">
+          <span>
+            Olist SLA Lakehouse · Read-only Supabase client (<code>anon</code> key only;
+            <code>fact_order_sla</code> remains private)
+          </span>
+          <span id="footer-telemetry"></span>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
