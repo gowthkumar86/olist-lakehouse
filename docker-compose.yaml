@@ -73,7 +73,7 @@ x-airflow-common:
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
     # WARNING: Use _PIP_ADDITIONAL_REQUIREMENTS option ONLY for a quick checks
     # for other purpose (development, test and especially production usage) build/extend Airflow image.
-    _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
+    _PIP_ADDITIONAL_REQUIREMENTS: duckdb==2.0.1
     # The following line can be used to set a custom config file, stored in the local config folder
     AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
 
@@ -81,6 +81,8 @@ x-airflow-common:
     AWS_DEFAULT_REGION: us-east-1
     AWS_ACCESS_KEY_ID: test
     AWS_SECRET_ACCESS_KEY: test
+
+    SUPABASE_DB_URL: ${SUPABASE_DB_URL}
     
   volumes:
     - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
@@ -352,6 +354,7 @@ services:
       FLOCI_HOSTNAME: floci
       FLOCI_STORAGE_MODE: persistent
       FLOCI_RUN_AS_ROOT: "true"
+      FLOCI_SERVICES_DOCKER_NETWORK: olist-lakehouse_default
     volumes:
       - ./infra/floci-data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock

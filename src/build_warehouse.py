@@ -147,7 +147,7 @@ def main():
     write(con, f"""SELECT '{month}' AS run_id, '{month}' AS batch_month,
             {total} AS rows_bronze, {rejected} AS rows_quarantined,
             {gold_rows} AS rows_gold,
-            {round(valid / total, 4) if total else 'NULL'} AS dq_pass_rate,
+            CAST({round(valid / total, 4) if total else 'NULL'} AS DOUBLE) AS dq_pass_rate,
             'success' AS status, now() AS completed_at""",
           f"{LAKE}/gold/etl_run_metadata/{part}")
     print(f"etl_run_metadata: {total} in, {rejected} quarantined, {gold_rows} fact rows")
