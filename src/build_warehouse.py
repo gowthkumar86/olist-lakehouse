@@ -47,6 +47,30 @@ GOLD = {
         LEFT JOIN customers c USING (customer_id)
         LEFT JOIN reviews r USING (order_id)
         LEFT JOIN totals t USING (order_id)""",
+    # One row per item in an order: links orders to sellers and products.
+    "fact_order_items": """
+        SELECT order_id, order_item_id, product_id, seller_id, price, freight_value
+        FROM order_items""",
+    # One row per seller.
+    "dim_sellers": """
+        SELECT seller_id, seller_zip_code_prefix AS zip_code_prefix,
+            seller_city AS city, seller_state AS state
+        FROM sellers""",
+    # One row per product.
+    "dim_products": """
+        SELECT product_id, product_category_name AS category,
+            CAST(product_weight_g AS DOUBLE) AS weight_g,
+            CAST(product_length_cm AS DOUBLE) AS length_cm,
+            CAST(product_height_cm AS DOUBLE) AS height_cm,
+            CAST(product_width_cm AS DOUBLE) AS width_cm
+        FROM products""",
+    # One row per person. Olist gives a new customer_id for every order.
+    "dim_customers": """
+        SELECT customer_unique_id, customer_zip_code_prefix AS zip_code_prefix,
+            customer_city AS city, customer_state AS state
+        FROM customers
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY customer_unique_id ORDER BY customer_id) = 1""",
     # One row per day and customer state.
     "mart_daily_sla_summary": """
         SELECT CAST(order_purchase_ts AS DATE) AS purchase_date, customer_state,
@@ -127,7 +151,7 @@ def main():
     for name in SILVER:
         con.execute(f"CREATE VIEW {name} AS SELECT * FROM "
                     + read(f"{LAKE}/silver/{name}/*/data.parquet"))
-    for name in ["customers", "products"]:
+    for name in ["customers", "sellers", "products"]:
         con.execute(f"CREATE VIEW {name} AS SELECT * FROM "
                     + read(f"{LAKE}/bronze/{name}/snapshot/data.parquet"))
 
