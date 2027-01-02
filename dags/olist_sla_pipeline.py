@@ -36,7 +36,16 @@ def olist_sla_pipeline():
     def build_warehouse():
         return f"python /opt/airflow/src/build_warehouse.py --month {MONTH}"
 
-    ingest_bronze() >> validate_and_quarantine() >> build_warehouse()
+    @task.bash
+    def sync_to_supabase():
+        return "python /opt/airflow/src/sync_supabase.py"
+
+    @task.bash
+    def register_athena():
+        return "python /opt/airflow/src/register_athena.py"
+
+    (ingest_bronze() >> validate_and_quarantine()
+     >> build_warehouse() >> [sync_to_supabase(), register_athena()])
 
 
 olist_sla_pipeline()
