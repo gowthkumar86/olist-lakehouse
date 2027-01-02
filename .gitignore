@@ -1,3 +1,5 @@
 .env
 data/raw_archive/
 __pycache__/
+infra/floci-data/
+logs
