@@ -1,0 +1,7 @@
+pandas
+pyarrow
+boto3
+duckdb==2.0.1
+psycopg2-binary
+pytest
+ruff
